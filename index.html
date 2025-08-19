@@ -60,15 +60,29 @@
       display: none;
     }
     .risk-high {
+      /* Severe risk items are shown in red */
       color: #e53e3e;
       font-weight: bold;
     }
     .risk-medium {
+      /* Medium or potential risk items are shown in orange */
       color: #dd6b20;
       font-weight: bold;
     }
     .risk-low {
+      /* Low risk items are shown in green */
       color: #38a169;
+      font-weight: bold;
+    }
+    /* Additional severity classes for potential and mixed evidence. These reuse the
+       medium colour so ingredients flagged as "Potential" or "Mixed" have
+       consistent styling. */
+    .risk-potential {
+      color: #dd6b20;
+      font-weight: bold;
+    }
+    .risk-mixed {
+      color: #dd6b20;
       font-weight: bold;
     }
     table {
@@ -179,25 +193,98 @@
 
 <script>
 (async function(){
-  const {BrowserQRCodeReader} = ZXing;
+  /*
+   * Use ZXing's BrowserMultiFormatReader instead of the QR-only reader. The
+   * multi-format reader can decode 1D barcodes such as UPC and EAN, which are
+   * commonly printed on food packaging. Without this change the scanner
+   * struggles to detect ordinary barcodes, which is why the original QR-only
+   * implementation failed to scan some products.
+   */
+  const { BrowserMultiFormatReader } = ZXing;
   let codeReader;
   let videoInputDeviceId = null;
   let scanning = false;
 
   const riskMap = {
-    "E123": { name: "E123 (Amaranth)", classification: "Carcinogenic", severity: "High", sources: ["https://www.iarc.who.int/", "https://www.fda.gov/media/113986/download"] },
-    "E129": { name: "E129 (Allura Red)", classification: "Potential risk", severity: "Potential", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/1405", "https://www.fda.gov/media/72344/download"] },
-    "E102": { name: "E102 (Tartrazine)", classification: "Mixed evidence", severity: "Mixed", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/1536", "https://www.fda.gov/media/73138/download"] },
-    "E110": { name: "E110 (Sunset Yellow)", classification: "Potential risk", severity: "Potential", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/1536", "https://www.who.int/news-room/fact-sheets"] },
-    "Aspartame": { name: "Aspartame", classification: "Potential risk", severity: "Potential", sources: ["https://www.fao.org/jecfa", "https://www.iarc.who.int/faq/latest-aspartame-evaluations/"] },
-    "Acesulfame K": { name: "Acesulfame Potassium", classification: "Potential risk", severity: "Potential", sources: ["https://www.fao.org/jecfa", "https://www.efsa.europa.eu/en/efsajournal/pub/2361"] },
-    "Sodium nitrite": { name: "Sodium Nitrite", classification: "Carcinogenic", severity: "High", sources: ["https://www.who.int/news-room/questions-and-answers/item/nitrate-and-nitrite-in-drinking-water", "https://www.iarc.who.int/"] },
-    "Sodium benzoate": { name: "Sodium Benzoate", classification: "Mixed evidence", severity: "Mixed", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/5114", "https://www.fda.gov/food/ingredients-additives-gras-packaging-guidance-documents-regulatory-information/food-additives-ingredients"] },
-    "BHA": { name: "BHA (Butylated hydroxyanisole)", classification: "Potential risk", severity: "Potential", sources: ["https://www.fda.gov", "https://www.iarc.who.int/"] },
-    "BHT": { name: "BHT (Butylated hydroxytoluene)", classification: "Potential risk", severity: "Potential", sources: ["https://www.fda.gov", "https://www.iarc.who.int/"] },
-    "MSG": { name: "MSG (Monosodium Glutamate)", classification: "Mixed evidence", severity: "Mixed", sources: ["https://www.fda.gov/food/food-additives-petitions/questions-and-answers-monosodium-glutamate-msg", "https://www.who.int"] },
-    "High fructose corn syrup": { name: "High Fructose Corn Syrup", classification: "Mixed evidence", severity: "Mixed", sources: ["https://www.nhlbi.nih.gov/", "https://www.ncbi.nlm.nih.gov/"] },
-    "Partially hydrogenated oils": { name: "Partially Hydrogenated Oils (Trans fats)", classification: "High risk", severity: "High", sources: ["https://www.who.int/news-room/fact-sheets/detail/trans-fatty-acids", "https://www.fda.gov"] }
+    /*
+     * For each additive we provide a more descriptive classification that
+     * distinguishes between high‑dose animal studies, regulatory assessments and
+     * typical human exposure.  This allows the app to communicate whether
+     * evidence of harm is limited to laboratory conditions, arises only at
+     * elevated intake levels, or is well established in human health studies.
+     */
+    "E123": { name: "E123 (Amaranth)", classification: "Linked to cancer in animal studies; banned in some countries", severity: "High", sources: ["https://www.iarc.who.int/", "https://www.fda.gov/media/113986/download"] },
+    "E129": { name: "E129 (Allura Red)", classification: "Some studies suggest hyperactivity in children; safe within acceptable daily intake", severity: "Potential", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/1405", "https://www.fda.gov/media/72344/download"] },
+    "E102": { name: "E102 (Tartrazine)", classification: "Reports of allergic reactions; limited evidence of harm", severity: "Mixed", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/1536", "https://www.fda.gov/media/73138/download"] },
+    "E110": { name: "E110 (Sunset Yellow)", classification: "Possible behavioural effects; safe within regulatory limits", severity: "Potential", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/1536", "https://www.who.int/news-room/fact-sheets"] },
+    "Aspartame": { name: "Aspartame", classification: "IARC classifies as possibly carcinogenic; JECFA finds no adverse effects at typical intake", severity: "Potential", sources: ["https://www.fao.org/jecfa", "https://www.iarc.who.int/faq/latest-aspartame-evaluations/"] },
+    "Acesulfame K": { name: "Acesulfame Potassium", classification: "Limited evidence of adverse effects; considered safe within ADI", severity: "Potential", sources: ["https://www.fao.org/jecfa", "https://www.efsa.europa.eu/en/efsajournal/pub/2361"] },
+    "Sodium nitrite": { name: "Sodium Nitrite", classification: "Can form nitrosamines (carcinogens) under certain conditions; regulated use considered safe", severity: "High", sources: ["https://www.who.int/news-room/questions-and-answers/item/nitrate-and-nitrite-in-drinking-water", "https://www.iarc.who.int/"] },
+    "Sodium benzoate": { name: "Sodium Benzoate", classification: "May form benzene when combined with vitamin C; typical food levels considered safe", severity: "Mixed", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/5114", "https://www.fda.gov/food/ingredients-additives-gras-packaging-guidance-documents-regulatory-information/food-additives-ingredients"] },
+    "BHA": { name: "BHA (Butylated hydroxyanisole)", classification: "Animal studies show tumour promotion at high doses; safe at regulated levels", severity: "Potential", sources: ["https://www.fda.gov", "https://www.iarc.who.int/"] },
+    "BHT": { name: "BHT (Butylated hydroxytoluene)", classification: "Animal studies show adverse effects at high doses; safe at regulated levels", severity: "Potential", sources: ["https://www.fda.gov", "https://www.iarc.who.int/"] },
+    "MSG": { name: "MSG (Monosodium Glutamate)", classification: "Mixed evidence; some individuals report sensitivity but regulatory bodies consider it safe", severity: "Mixed", sources: ["https://www.fda.gov/food/food-additives-petitions/questions-and-answers-monosodium-glutamate-msg", "https://www.who.int"] },
+    "High fructose corn syrup": { name: "High Fructose Corn Syrup", classification: "Associated with obesity and metabolic syndrome when consumed in excess", severity: "Mixed", sources: ["https://www.nhlbi.nih.gov/", "https://www.ncbi.nlm.nih.gov/"] },
+    "Partially hydrogenated oils": { name: "Partially Hydrogenated Oils (Trans fats)", classification: "Strongly linked to heart disease; phased out by regulators", severity: "High", sources: ["https://www.who.int/news-room/fact-sheets/detail/trans-fatty-acids", "https://www.fda.gov"] }
+    ,
+    /*
+     * Additional additives and preservatives with varying levels of evidence. Where
+     * possible each entry includes a short name, a classification summary,
+     * severity category and a list of credible sources that discuss human
+     * health impacts. The severity is used for styling (risk-high, risk-medium
+     * or risk-low). See CSS above for colours. "Potential" and "Mixed" both map
+     * to the medium colour via the risk-potential and risk-mixed classes.
+     */
+    "E142": { name: "E142 (Green S / Brilliant Green)", classification: "Limited data; high intakes in children may exceed the ADI; safe at typical intake", severity: "Potential", sources: [
+      "https://www.efsa.europa.eu/en/efsajournal/pub/1851",
+      "https://www.infocons.org/e142-brilliant-green"
+    ] },
+    "Green S": { name: "Green S (E142)", classification: "Limited data; high intakes in children may exceed the ADI; safe at typical intake", severity: "Potential", sources: [
+      "https://www.efsa.europa.eu/en/efsajournal/pub/1851",
+      "https://www.infocons.org/e142-brilliant-green"
+    ] },
+    "Brilliant Green": { name: "Brilliant Green (E142)", classification: "Limited data; high intakes in children may exceed the ADI; safe at typical intake", severity: "Potential", sources: [
+      "https://www.efsa.europa.eu/en/efsajournal/pub/1851",
+      "https://www.infocons.org/e142-brilliant-green"
+    ] },
+    "TBHQ": { name: "TBHQ (tert‑Butylhydroquinone, E319)", classification: "High‑dose animal studies show precancerous lesions; EFSA ADI of 0.7 mg/kg bw; typical intake below ADI", severity: "Potential", sources: [
+      "https://www.efsa.europa.eu/en/efsajournal/pub/4363",
+      "https://www.efsa.europa.eu/en/efsajournal/pub/84"
+    ] },
+    "E319": { name: "E319 (TBHQ)", classification: "High‑dose animal studies show precancerous lesions; EFSA ADI of 0.7 mg/kg bw; typical intake below ADI", severity: "Potential", sources: [
+      "https://www.efsa.europa.eu/en/efsajournal/pub/4363",
+      "https://www.efsa.europa.eu/en/efsajournal/pub/84"
+    ] },
+    "tert-butylhydroquinone": { name: "tert‑Butylhydroquinone (TBHQ)", classification: "High‑dose animal studies show precancerous lesions; EFSA ADI of 0.7 mg/kg bw; typical intake below ADI", severity: "Potential", sources: [
+      "https://www.efsa.europa.eu/en/efsajournal/pub/4363",
+      "https://www.efsa.europa.eu/en/efsajournal/pub/84"
+    ] },
+    "Saccharin": { name: "Saccharin (E954)", classification: "High‑dose rat studies caused bladder cancer; mechanism not relevant to humans; safe at typical intake", severity: "Mixed", sources: [
+      "https://www.cancer.gov/about-cancer/causes-prevention/risk/diet/artificial-sweeteners-fact-sheet"
+    ] },
+    "E954": { name: "E954 (Saccharin)", classification: "High‑dose rat studies caused bladder cancer; mechanism not relevant to humans; safe at typical intake", severity: "Mixed", sources: [
+      "https://www.cancer.gov/about-cancer/causes-prevention/risk/diet/artificial-sweeteners-fact-sheet"
+    ] },
+    "Potassium sorbate": { name: "Potassium Sorbate (E202, E203)", classification: "EFSA temporary ADI of 3 mg/kg bw; generally regarded as safe at normal intake; rare allergies", severity: "Low", sources: [
+      "https://www.efsa.europa.eu/en/efsajournal/pub/4144",
+      "https://www.healthline.com/health/potassium-sorbate"
+    ] },
+    "Sorbic acid": { name: "Sorbic Acid (E200)", classification: "EFSA temporary ADI of 3 mg/kg bw; generally regarded as safe at normal intake", severity: "Low", sources: [
+      "https://www.efsa.europa.eu/en/efsajournal/pub/4144",
+      "https://www.healthline.com/health/potassium-sorbate"
+    ] },
+    "E200": { name: "E200 (Sorbic acid)", classification: "EFSA temporary ADI of 3 mg/kg bw; generally regarded as safe at normal intake", severity: "Low", sources: [
+      "https://www.efsa.europa.eu/en/efsajournal/pub/4144",
+      "https://www.healthline.com/health/potassium-sorbate"
+    ] },
+    "E202": { name: "E202 (Potassium sorbate)", classification: "EFSA temporary ADI of 3 mg/kg bw; generally regarded as safe at normal intake", severity: "Low", sources: [
+      "https://www.efsa.europa.eu/en/efsajournal/pub/4144",
+      "https://www.healthline.com/health/potassium-sorbate"
+    ] },
+    "E203": { name: "E203 (Calcium sorbate)", classification: "EFSA temporary ADI of 3 mg/kg bw; generally regarded as safe at normal intake", severity: "Low", sources: [
+      "https://www.efsa.europa.eu/en/efsajournal/pub/4144",
+      "https://www.healthline.com/health/potassium-sorbate"
+    ] }
   };
 
   function classifyTraffic(nutrient, value) {
@@ -284,8 +371,14 @@
       });
     });
     if (uniqueKeys.size === 0) {
+      // No additives matched; inform the user that nothing concerning was found
       riskList.innerHTML = '<em>No concerning additives found.</em>';
       sourcesList.innerHTML = '';
+    } else {
+      // Append a note explaining that other ingredients not listed are not flagged
+      const note = document.createElement('div');
+      note.innerHTML = '<em>Other ingredients not listed above are not flagged and are generally considered safe at typical intake levels.</em>';
+      riskList.appendChild(note);
     }
   }
 
@@ -340,25 +433,42 @@
   });
 
   document.getElementById('startCameraBtn').addEventListener('click', async () => {
+    // Prevent starting multiple scans simultaneously
     if (scanning) return;
     scanning = true;
     document.getElementById('videoContainer').classList.remove('hidden');
     document.getElementById('cameraStatus').textContent = 'Scanning...';
-    codeReader = new BrowserQRCodeReader();
     try {
+      // Provide hints to improve barcode detection: assume GS1 barcodes and try harder
+      const hints = new Map();
+      if (ZXing.DecodeHintType) {
+        hints.set(ZXing.DecodeHintType.ASSUME_GS1, true);
+        hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+      }
+      // Initialise the multi‑format reader for 1D/2D barcodes with hints
+      codeReader = new BrowserMultiFormatReader(hints);
+      const videoDevices = await codeReader.listVideoInputDevices();
+      // Select the first available video device (usually the rear camera on mobile)
+      const deviceId = videoDevices && videoDevices.length > 0 ? videoDevices[0].deviceId : null;
       const previewElem = document.getElementById('preview');
-      codeReader.decodeFromVideoDevice(null, previewElem, (result, err) => {
+      codeReader.decodeFromVideoDevice(deviceId, previewElem, (result, err) => {
         if (result) {
           const code = result.getText();
           document.getElementById('barcodeInput').value = code;
           lookupProduct(code);
           document.getElementById('cameraStatus').textContent = 'Barcode detected: ' + code;
+          // Stop scanning after a successful detection
           codeReader.reset();
+          scanning = false;
+        } else if (err && !(err instanceof ZXing.NotFoundException)) {
+          // Log unexpected errors; NotFoundException means nothing found yet
+          console.error(err);
         }
       });
     } catch (err) {
       console.error(err);
       document.getElementById('cameraStatus').textContent = 'Error accessing camera.';
+      scanning = false;
     }
   });
 
