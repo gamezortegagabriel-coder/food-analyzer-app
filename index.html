@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Food Timer & Ingredient Analyzer</title>
+  <!-- ZXing library for barcode scanning -->
+  <script src="https://unpkg.com/@zxing/library@latest"></script>
+  <!-- jsPDF for PDF export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #f9f9f9;
+      margin: 0;
+      padding: 0;
+      color: #333;
+    }
+    header {
+      background: #0070f3;
+      color: white;
+      padding: 1rem;
+      text-align: center;
+    }
+    main {
+      padding: 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+    .panel {
+      background: white;
+      border-radius: 8px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+      padding: 1rem;
+    }
+    button {
+      background: #0070f3;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      padding: 0.6rem 1rem;
+      font-size: 1rem;
+      cursor: pointer;
+    }
+    button:disabled {
+      background: #cccccc;
+      cursor: not-allowed;
+    }
+    h2 {
+      margin-top: 0;
+    }
+    #preview {
+      width: 100%;
+      max-height: 300px;
+      background: black;
+      border-radius: 4px;
+    }
+    .result-section {
+      display: none;
+    }
+    .risk-high {
+      color: #e53e3e;
+      font-weight: bold;
+    }
+    .risk-medium {
+      color: #dd6b20;
+      font-weight: bold;
+    }
+    .risk-low {
+      color: #38a169;
+      font-weight: bold;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 0.5rem;
+    }
+    th, td {
+      border: 1px solid #ddd;
+      padding: 0.5rem;
+      text-align: left;
+    }
+    th {
+      background: #f0f0f0;
+    }
+    .traffic-green {
+      background: #c6f6d5;
+    }
+    .traffic-amber {
+      background: #faf089;
+    }
+    .traffic-red {
+      background: #feb2b2;
+    }
+    .allergens {
+      margin-top: 0.5rem;
+    }
+    .allergens span {
+      display: inline-block;
+      background: #fed7d7;
+      color: #c53030;
+      margin: 0.2rem;
+      padding: 0.3rem 0.6rem;
+      border-radius: 4px;
+      font-size: 0.85rem;
+    }
+    .sources {
+      margin-top: 1rem;
+    }
+    .sources ul {
+      padding-left: 1.2rem;
+    }
+    .sources li {
+      margin-bottom: 0.4rem;
+    }
+    .hidden {
+      display: none;
+    }
+    @media (min-width: 600px) {
+      main {
+        max-width: 800px;
+        margin: auto;
+      }
+    }
+  </style>
+</head>
+<body>
+<header>
+  <h1>Food Timer & Ingredient Analyzer</h1>
+  <p>Scan barcodes or paste ingredients to analyze nutrition, allergens and risks</p>
+</header>
+<main>
+  <div class="panel" id="scanPanel">
+    <h2>Scan or Enter Barcode</h2>
+    <div style="margin-bottom:0.5rem;">
+      <input type="text" id="barcodeInput" placeholder="Enter barcode manually" style="width:60%;padding:0.5rem;">
+      <button id="lookupBtn">Lookup</button>
+    </div>
+    <button id="startCameraBtn">Start camera</button>
+    <div id="videoContainer" class="hidden" style="margin-top:1rem;">
+      <video id="preview"></video>
+      <p id="cameraStatus" style="margin-top:0.3rem;color:#555;">Scanning...</p>
+    </div>
+  </div>
+
+  <div class="panel" id="manualPanel">
+    <h2>Manual Ingredient Analysis</h2>
+    <textarea id="ingredientsText" placeholder="Paste ingredient list here" rows="4" style="width:100%;padding:0.5rem;"></textarea>
+    <button id="analyzeBtn">Analyze text</button>
+  </div>
+
+  <div class="panel result-section" id="resultPanel">
+    <h2>Product Information</h2>
+    <p><strong>Name:</strong> <span id="productName"></span></p>
+    <p><strong>Ingredients:</strong> <span id="ingredientsDisplay"></span></p>
+    <p><strong>Allergens:</strong> <span id="allergensDisplay" class="allergens"></span></p>
+    <h3>Nutrition per 100g/100ml</h3>
+    <table id="nutritionTable">
+      <thead>
+        <tr>
+          <th>Nutrient</th><th>Value</th><th>Traffic light</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+    <h3>Ingredient Risk Analysis</h3>
+    <div id="riskList"></div>
+    <div class="sources">
+      <h3>Sources & Studies</h3>
+      <ul id="sourcesList"></ul>
+    </div>
+    <div style="margin-top:1rem;">
+      <button id="exportPdfBtn">Export PDF</button>
+      <button id="shareBtn">Share…</button>
+    </div>
+  </div>
+</main>
+
+<script>
+(async function(){
+  const {BrowserQRCodeReader} = ZXing;
+  let codeReader;
+  let videoInputDeviceId = null;
+  let scanning = false;
+
+  const riskMap = {
+    "E123": { name: "E123 (Amaranth)", classification: "Carcinogenic", severity: "High", sources: ["https://www.iarc.who.int/", "https://www.fda.gov/media/113986/download"] },
+    "E129": { name: "E129 (Allura Red)", classification: "Potential risk", severity: "Potential", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/1405", "https://www.fda.gov/media/72344/download"] },
+    "E102": { name: "E102 (Tartrazine)", classification: "Mixed evidence", severity: "Mixed", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/1536", "https://www.fda.gov/media/73138/download"] },
+    "E110": { name: "E110 (Sunset Yellow)", classification: "Potential risk", severity: "Potential", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/1536", "https://www.who.int/news-room/fact-sheets"] },
+    "Aspartame": { name: "Aspartame", classification: "Potential risk", severity: "Potential", sources: ["https://www.fao.org/jecfa", "https://www.iarc.who.int/faq/latest-aspartame-evaluations/"] },
+    "Acesulfame K": { name: "Acesulfame Potassium", classification: "Potential risk", severity: "Potential", sources: ["https://www.fao.org/jecfa", "https://www.efsa.europa.eu/en/efsajournal/pub/2361"] },
+    "Sodium nitrite": { name: "Sodium Nitrite", classification: "Carcinogenic", severity: "High", sources: ["https://www.who.int/news-room/questions-and-answers/item/nitrate-and-nitrite-in-drinking-water", "https://www.iarc.who.int/"] },
+    "Sodium benzoate": { name: "Sodium Benzoate", classification: "Mixed evidence", severity: "Mixed", sources: ["https://www.efsa.europa.eu/en/efsajournal/pub/5114", "https://www.fda.gov/food/ingredients-additives-gras-packaging-guidance-documents-regulatory-information/food-additives-ingredients"] },
+    "BHA": { name: "BHA (Butylated hydroxyanisole)", classification: "Potential risk", severity: "Potential", sources: ["https://www.fda.gov", "https://www.iarc.who.int/"] },
+    "BHT": { name: "BHT (Butylated hydroxytoluene)", classification: "Potential risk", severity: "Potential", sources: ["https://www.fda.gov", "https://www.iarc.who.int/"] },
+    "MSG": { name: "MSG (Monosodium Glutamate)", classification: "Mixed evidence", severity: "Mixed", sources: ["https://www.fda.gov/food/food-additives-petitions/questions-and-answers-monosodium-glutamate-msg", "https://www.who.int"] },
+    "High fructose corn syrup": { name: "High Fructose Corn Syrup", classification: "Mixed evidence", severity: "Mixed", sources: ["https://www.nhlbi.nih.gov/", "https://www.ncbi.nlm.nih.gov/"] },
+    "Partially hydrogenated oils": { name: "Partially Hydrogenated Oils (Trans fats)", classification: "High risk", severity: "High", sources: ["https://www.who.int/news-room/fact-sheets/detail/trans-fatty-acids", "https://www.fda.gov"] }
+  };
+
+  function classifyTraffic(nutrient, value) {
+    // classification thresholds approximate UK traffic-light guidelines
+    let thresholds;
+    switch (nutrient) {
+      case 'Fat': thresholds = [3, 17.5]; break;
+      case 'Saturated fat': thresholds = [1.5, 5]; break;
+      case 'Sugars': thresholds = [5, 22.5]; break;
+      case 'Salt': thresholds = [0.3, 1.5]; break;
+      default: return 'traffic-green';
+    }
+    if (value === null || isNaN(value)) return 'traffic-green';
+    if (value > thresholds[1]) return 'traffic-red';
+    if (value > thresholds[0]) return 'traffic-amber';
+    return 'traffic-green';
+  }
+
+  function displayNutrition(nutriments) {
+    const tableBody = document.querySelector('#nutritionTable tbody');
+    tableBody.innerHTML = '';
+    const items = [
+      { name: 'Energy (kcal)', key: 'energy-kcal_100g', unit: 'kcal', noTraffic: true },
+      { name: 'Fat', key: 'fat_100g', unit: 'g' },
+      { name: 'Saturated fat', key: 'saturated-fat_100g', unit: 'g' },
+      { name: 'Sugars', key: 'sugars_100g', unit: 'g' },
+      { name: 'Salt', key: 'salt_100g', unit: 'g' }
+    ];
+    // compute salt from sodium if missing
+    if (!nutriments['salt_100g'] && nutriments['sodium_100g']) {
+      nutriments['salt_100g'] = parseFloat(nutriments['sodium_100g']) * 2.5 / 1000; // mg to g then multiply
+    }
+    items.forEach(item => {
+      const value = nutriments[item.key];
+      if (value === undefined) return;
+      const trafficClass = item.noTraffic ? '' : classifyTraffic(item.name, parseFloat(value));
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${item.name}</td><td>${parseFloat(value).toFixed(2)} ${item.unit}</td><td class="${trafficClass}">${item.noTraffic ? '' : trafficClass.replace('traffic-', '').toUpperCase()}</td>`;
+      tableBody.appendChild(tr);
+    });
+  }
+
+  function highlightIngredients(ingredients) {
+    const elements = ingredients.split(/,|\.|;/).map(s => s.trim());
+    const spanElements = elements.map(item => {
+      let key = null;
+      // find risk key by case-insensitive partial match
+      for (let riskKey in riskMap) {
+        if (item.toLowerCase().includes(riskKey.toLowerCase())) {
+          key = riskKey;
+          break;
+        }
+      }
+      if (key) {
+        return `<span class="risk-${riskMap[key].severity.toLowerCase()}">${item}</span>`;
+      }
+      return item;
+    });
+    return spanElements.join(', ');
+  }
+
+  function buildRiskList(ingredients) {
+    const uniqueKeys = new Set();
+    ingredients.split(/,|\.|;/).forEach(item => {
+      for (let key in riskMap) {
+        if (item.toLowerCase().includes(key.toLowerCase())) {
+          uniqueKeys.add(key);
+        }
+      }
+    });
+    const riskList = document.getElementById('riskList');
+    const sourcesList = document.getElementById('sourcesList');
+    riskList.innerHTML = '';
+    sourcesList.innerHTML = '';
+    uniqueKeys.forEach(key => {
+      const info = riskMap[key];
+      const div = document.createElement('div');
+      div.innerHTML = `<strong>${info.name}</strong>: ${info.classification} (<span class="risk-${info.severity.toLowerCase()}">${info.severity} risk</span>)`;
+      riskList.appendChild(div);
+      info.sources.forEach(src => {
+        const li = document.createElement('li');
+        li.innerHTML = `<a href="${src}" target="_blank" rel="noopener">${src}</a>`;
+        sourcesList.appendChild(li);
+      });
+    });
+    if (uniqueKeys.size === 0) {
+      riskList.innerHTML = '<em>No concerning additives found.</em>';
+      sourcesList.innerHTML = '';
+    }
+  }
+
+  function displayAllergens(allergens, ingredientsText) {
+    const container = document.getElementById('allergensDisplay');
+    container.innerHTML = '';
+    let list = [];
+    if (allergens) {
+      list = allergens.split(',');
+    }
+    // parse 'may contain'
+    const mayContainMatches = ingredientsText.match(/may contain (.*)/i);
+    if (mayContainMatches && mayContainMatches[1]) {
+      list = list.concat(mayContainMatches[1].split(/,| and /));
+    }
+    const unique = [...new Set(list.map(s => s.trim()).filter(Boolean))];
+    unique.forEach(item => {
+      const span = document.createElement('span');
+      span.textContent = item;
+      container.appendChild(span);
+    });
+    if (unique.length === 0) {
+      container.textContent = 'None identified';
+    }
+  }
+
+  async function lookupProduct(barcode) {
+    try {
+      const fields = 'product_name,ingredients_text,allergens,nutriments';
+      const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${barcode}?fields=${fields}`);
+      const data = await res.json();
+      if (!data.product) {
+        alert('Product not found. Try manual ingredient analysis.');
+        return;
+      }
+      const {product_name, ingredients_text, allergens, nutriments} = data.product;
+      document.getElementById('productName').textContent = product_name || 'N/A';
+      document.getElementById('ingredientsDisplay').innerHTML = ingredients_text ? highlightIngredients(ingredients_text) : 'N/A';
+      displayAllergens(allergens, ingredients_text || '');
+      if (nutriments) displayNutrition(nutriments);
+      buildRiskList(ingredients_text || '');
+      document.getElementById('resultPanel').style.display = 'block';
+    } catch (err) {
+      console.error(err);
+      alert('Error fetching product data.');
+    }
+  }
+
+  document.getElementById('lookupBtn').addEventListener('click', () => {
+    const code = document.getElementById('barcodeInput').value.trim();
+    if (code) lookupProduct(code);
+  });
+
+  document.getElementById('startCameraBtn').addEventListener('click', async () => {
+    if (scanning) return;
+    scanning = true;
+    document.getElementById('videoContainer').classList.remove('hidden');
+    document.getElementById('cameraStatus').textContent = 'Scanning...';
+    codeReader = new BrowserQRCodeReader();
+    try {
+      const previewElem = document.getElementById('preview');
+      codeReader.decodeFromVideoDevice(null, previewElem, (result, err) => {
+        if (result) {
+          const code = result.getText();
+          document.getElementById('barcodeInput').value = code;
+          lookupProduct(code);
+          document.getElementById('cameraStatus').textContent = 'Barcode detected: ' + code;
+          codeReader.reset();
+        }
+      });
+    } catch (err) {
+      console.error(err);
+      document.getElementById('cameraStatus').textContent = 'Error accessing camera.';
+    }
+  });
+
+  document.getElementById('analyzeBtn').addEventListener('click', () => {
+    const text = document.getElementById('ingredientsText').value.trim();
+    if (!text) return;
+    document.getElementById('productName').textContent = '(Manual input)';
+    document.getElementById('ingredientsDisplay').innerHTML = highlightIngredients(text);
+    displayAllergens('', text);
+    buildRiskList(text);
+    document.getElementById('nutritionTable').querySelector('tbody').innerHTML = '';
+    document.getElementById('resultPanel').style.display = 'block';
+  });
+
+  document.getElementById('exportPdfBtn').addEventListener('click', async () => {
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF();
+    doc.setFontSize(16);
+    doc.text('Food Timer & Ingredient Analyzer Report', 10, 15);
+    let y = 25;
+    doc.setFontSize(12);
+    function addText(line) {
+      doc.text(line, 10, y);
+      y += 6;
+    }
+    addText('Product Name: ' + document.getElementById('productName').textContent);
+    addText('Ingredients: ' + document.getElementById('ingredientsDisplay').innerText);
+    const allergenText = document.getElementById('allergensDisplay').innerText;
+    addText('Allergens: ' + allergenText);
+    addText('Nutrition (per 100g/100ml):');
+    const rows = Array.from(document.querySelectorAll('#nutritionTable tbody tr'));
+    rows.forEach(row => {
+      const cells = Array.from(row.children).map(td => td.textContent);
+      addText(' - ' + cells.join(' | '));
+    });
+    addText('Risk Analysis:');
+    const riskItems = document.getElementById('riskList').children;
+    Array.from(riskItems).forEach(div => {
+      addText(' - ' + div.textContent);
+    });
+    addText('Sources:');
+    const sourceItems = document.getElementById('sourcesList').children;
+    Array.from(sourceItems).forEach(li => {
+      addText('   ' + li.textContent);
+    });
+    doc.save('analysis_report.pdf');
+  });
+
+  document.getElementById('shareBtn').addEventListener('click', async () => {
+    const shareData = {
+      title: 'Food Timer Analysis',
+      text: 'Check out my food analysis report!',
+      url: window.location.href
+    };
+    if (navigator.share) {
+      try {
+        await navigator.share(shareData);
+      } catch (err) {
+        alert('Error sharing: ' + err);
+      }
+    } else {
+      // fallback: copy link
+      try {
+        await navigator.clipboard.writeText(shareData.url);
+        alert('Link copied to clipboard.');
+      } catch (err) {
+        alert('Copy link failed.');
+      }
+    }
+  });
+})();
+</script>
+</body>
+</html>
